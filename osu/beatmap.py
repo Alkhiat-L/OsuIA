@@ -1,10 +1,9 @@
-from objects.Notes import Note, SimpleNote, SliderNote, SpinnerNote
 from enum import Enum
-import pyautogui
-from utils import scale_position
-import pygetwindow
+from pathlib import Path
+from osu.objects.Notes import Note, NoteType
 
-beatmapFile = 'osu\\maps\\Raphlesia & BilliumMoto - My Love (Mao) [Easy].osu'
+BASE_DIR = Path(__file__).resolve().parent
+beatmapFile = BASE_DIR / 'maps' / 'Raphlesia & BilliumMoto - My Love (Mao) [Easy].osu'
 
 class Modifier(Enum):
     EASY = 1
@@ -23,64 +22,126 @@ class Modifier(Enum):
     SPUN_OUT = 14
 
 class TimingPoint:
-    time: int
-    beatLength: float
-    meter: int
-    uninherited: bool
+    def __init__(self, time: float, beatLength: float, meter: int, uninherited: bool):
+        self.time = time
+        self.beatLength = beatLength
+        self.meter = meter
+        self.uninherited = uninherited
 
-    def load_from_line(line: str):
-        parts = line.split(',')
-        timingPoint = TimingPoint()
-        timingPoint.time = int(parts[0])
-        timingPoint.beatLength = float(parts[1])
-        timingPoint.meter = int(parts[2])
-        timingPoint.uninherited = parts[6] == '1'
-        return timingPoint
+    @classmethod
+    def load_from_line(cls, line: str):
+        parts = line.strip().split(',')
+        time = int(parts[0])
+        beatLength = float(parts[1])
+        meter = int(parts[2])
+        uninherited = parts[6] == '1'
+        return cls(time, beatLength, meter, uninherited)
+
+def read_sections(file_path: str) -> dict[str, list[str]]:
+    sections: dict[str, list[str]] = {}
+    current_section = None
+
+    with open(file_path, 'r', encoding='utf-8') as file:
+        for raw in file:
+            line = raw.strip()
+            if not line or line.startswith('//'):
+                continue
+            if line.startswith('[') and line.endswith(']'):
+                current_section = line[1:-1]
+                sections[current_section] = []
+            elif current_section is not None:
+                sections[current_section].append(line)
+    return sections
+
+def parse_beatmap(lines: list[str]) -> dict[str, str]:
+    values = {}
+    for line in lines:
+        if ':' in line:
+            key, value = line.split(':', 1)
+            values[key.strip()] = value.strip()
+    return values
 
 class Beatmap:
-    circleSize: float
-    overallDifficulty: float
-    approachRate: float
-    sliderMultiplier: float
-    sliderTickRate: float
-    timingPoints: list[TimingPoint]
-    notes: list[Note]
-    modifiers: list[Modifier]
-
+    
     def __init__(self, filePath: str):
+        self.circleSize: float = 0
+        self.overallDifficulty: float = 0
+        self.approachRate: float = 0
+        self.sliderMultiplier: float = 1.4
+        self.sliderTickRate: float = 1
+        self.timingPoints: list[TimingPoint] = []
+        self.notes: list[Note] = []
+        self.modifiers: list[Modifier] = []
         self.load_from_file(filePath)
+        
 
     def load_from_file(self, filePath: str):
-        rawFile = open(filePath, 'r', encoding='utf-8').read()
-        circleSizeIndex = rawFile.find('CircleSize:')
-        self.circleSize = rawFile[circleSizeIndex + len('CircleSize:'): rawFile.find('\n', circleSizeIndex)]
+        sections = read_sections(filePath)
+        part = parse_beatmap(sections.get('Difficulty', []))
+        self.circleSize = float(part['CircleSize'])
+        self.overallDifficulty = float(part['OverallDifficulty'])
+        self.approachRate = float(part.get('ApproachRate', self.overallDifficulty))
+        self.sliderMultiplier = float(part['SliderMultiplier'])
+        self.sliderTickRate = float(part['SliderTickRate'])
 
-        overallDifficultyIndex = rawFile.find('OverallDifficulty:')
-        self.overallDifficulty = rawFile[overallDifficultyIndex + len('OverallDifficulty:'): rawFile.find('\n', overallDifficultyIndex)]
-        
-        approachRateIndex = rawFile.find('ApproachRate:')
-        self.approachRate = rawFile[approachRateIndex + len('ApproachRate:'): rawFile.find('\n', approachRateIndex)]
+        self.timingPoints = [TimingPoint.load_from_line(line) for line in sections.get('TimingPoints', [])]
 
-        sliderMultiplierIndex = rawFile.find('SliderMultiplier:')
-        self.sliderMultiplier = rawFile[sliderMultiplierIndex + len('SliderMultiplier:'): rawFile.find('\n', sliderMultiplierIndex)]
-        
-        sliderTickRateIndex = rawFile.find('SliderTickRate:')
-        self.sliderTickRate = rawFile[sliderTickRateIndex + len('SliderTickRat'): rawFile.find('\n', sliderTickRateIndex)]
-
-        timingPointSectionStartIndex = rawFile.find('[TimingPoints]\n')
-        timingPointSectionEndIndex = rawFile.find('\n\n', timingPointSectionStartIndex)
-        timingPointLines = rawFile[timingPointSectionStartIndex + len('[TimingPoints]\n'): timingPointSectionEndIndex].split('\n')
-        self.timingPoints = []
-        for line in timingPointLines:
-            self.timingPoints.append(TimingPoint.load_from_line(line))
-        
-        noteSectionStartIndex = rawFile.find('[HitObjects]\n')
-        noteSectionEndIndex = rawFile.find('\n\n', noteSectionStartIndex)
-        noteLines = rawFile[noteSectionStartIndex + len('[HitObjects]\n'): noteSectionEndIndex].split('\n')
-        self.notes = []
-        for line in noteLines:
-            self.notes.append(Note.load_from_line(line))
-
+        self.notes = [Note.load_from_line(line) for line in sections.get('HitObjects', [])]
         self.modifiers = []
+        self._compute_slider_durations()
 
-map1 = Beatmap(beatmapFile)
+    def timing_at(self, time: float) -> tuple[float, float]:
+        beatLength = None
+        sv = 1.0
+
+        for timingPoint in self.timingPoints:
+            if timingPoint.time > time and beatLength is not None:
+                break
+            if timingPoint.uninherited:
+                beatLength = timingPoint.beatLength
+                sv = 1.0
+            else:
+                sv = 100.0 / min(max(-timingPoint.beatLength, 10.0), 1000.0)
+        if beatLength is None:
+            raise ValueError(f"Beatmap sem TimingPoint")
+        return beatLength, sv
+
+    def _compute_slider_durations(self):
+        for note in self.notes:
+            if note.noteType == NoteType.SLIDER:
+                beatLength, sv = self.timing_at(note.startTime)
+                span = note.length / (self.sliderMultiplier * 100.0 * sv) * beatLength
+                note.set_end_time(span)
+    
+    @property
+    def circleRadius(self) -> float:
+        return 54.4 - 4.48 * self.circleSize
+
+    @property
+    def approachRateMs(self) -> float:
+        approachRate = self.approachRate
+        if approachRate < 5:
+            return 1200.0 + 600.0 * (5 - approachRate) / 5
+        elif approachRate > 5:
+            return 1200.0 - 750.0 * (approachRate - 5) / 5
+        else:
+            return 1200.0
+        
+    @property
+    def hitWindow(self) -> dict[int, float]:
+        overallDifficulty = self.overallDifficulty
+        return {
+            300: 80.0 - 6.0 * overallDifficulty,
+            100: 140.0 - 8.0 * overallDifficulty,
+            50: 200.0 - 10.0 * overallDifficulty
+        }
+
+if __name__ == "__main__":
+    beatmap = Beatmap(beatmapFile)
+    print(f"Circle Size: {beatmap.circleSize}")
+    print(f"Overall Difficulty: {beatmap.overallDifficulty}")
+    print(f"Approach Rate: {beatmap.approachRate}")
+    print(f"Slider Multiplier: {beatmap.sliderMultiplier}")
+    print(f"Slider Tick Rate: {beatmap.sliderTickRate}")
+    print(f"Timing Points: {len(beatmap.timingPoints)}")
+    print(f"Notes: {len(beatmap.notes)}")

@@ -1,174 +1,176 @@
 import math
 from utils import Position
 
-def bezier_curve(vertices: list[Position]) -> list[Position]:
-    numPoints = 50
-    result = []
-    if len(vertices) < 3:
+#Parte inteiramente baseada em IA
+
+STEP = 4.0  # distância aproximada (em osu!pixels) entre pontos amostrados
+
+
+def _dist(a: Position, b: Position) -> float:
+    return math.hypot(a.x - b.x, a.y - b.y)
+
+
+def _samples_for(length: float, minimum: int = 8) -> int:
+    return max(minimum, int(length / STEP))
+
+
+# ---------------------------------------------------------------- Bézier
+def _de_casteljau(points: list[Position], t: float) -> Position:
+    pts = [(p.x, p.y) for p in points]
+    while len(pts) > 1:
+        pts = [((1 - t) * a[0] + t * b[0], (1 - t) * a[1] + t * b[1])
+               for a, b in zip(pts, pts[1:])]
+    return Position(pts[0][0], pts[0][1])
+
+
+def _split_at_red_anchors(vertices: list[Position]) -> list[list[Position]]:
+    """No osu!, dois pontos consecutivos iguais dividem o slider em
+    várias curvas de Bézier independentes."""
+    segments = []
+    current = [vertices[0]]
+    for p in vertices[1:]:
+        if p.x == current[-1].x and p.y == current[-1].y:
+            segments.append(current)
+            current = [p]
+        else:
+            current.append(p)
+    segments.append(current)
+    return [s for s in segments if len(s) >= 2]
+
+
+def bezier_curve(vertices: list[Position], length: float | None = None) -> list[Position]:
+    if len(vertices) < 2:
+        return list(vertices)
+
+    result: list[Position] = []
+    for segment in _split_at_red_anchors(vertices):
+        polyline = sum(_dist(a, b) for a, b in zip(segment, segment[1:]))
+        n = _samples_for(polyline)
+        start = 1 if result else 0          # evita ponto duplicado na junção
+        for i in range(start, n + 1):
+            result.append(_de_casteljau(segment, i / n))
+    return result
+
+
+# ----------------------------------------------------------- Arco circular
+def circle_curve(vertices: list[Position], length: float | None = None) -> list[Position]:
+    if len(vertices) != 3:
+        raise ValueError("Slider circular precisa de exatamente 3 pontos")
+    a, b, c = vertices
+
+    d = 2 * (a.x * (b.y - c.y) + b.x * (c.y - a.y) + c.x * (a.y - b.y))
+    if abs(d) < 1e-6:                        # pontos colineares: vira reta
         return linear_curve(vertices)
 
-    b0x = vertices[0].x
-    b0y = vertices[0].y
-    b1x = vertices[1].x
-    b1y = vertices[1].y
-    b2x = vertices[2].x
-    b2y = vertices[2].y
-    b3x = vertices[3].x
-    b3y = vertices[3].y
+    a2, b2, c2 = a.x ** 2 + a.y ** 2, b.x ** 2 + b.y ** 2, c.x ** 2 + c.y ** 2
+    cx = (a2 * (b.y - c.y) + b2 * (c.y - a.y) + c2 * (a.y - b.y)) / d
+    cy = (a2 * (c.x - b.x) + b2 * (a.x - c.x) + c2 * (b.x - a.x)) / d
+    center = Position(cx, cy)
+    radius = _dist(center, a)
 
-    # Compute polynomial coefficients from Bezier points
+    startAngle = math.atan2(a.y - cy, a.x - cx)
+    endAngle = math.atan2(c.y - cy, c.x - cx)
 
-    ax = -b0x + 3 * b1x + -3 * b2x + b3x
-    ay = -b0y + 3 * b1y + -3 * b2y + b3y
+    # Sentido de rotação: A -> B -> C
+    cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)
+    if cross > 0:
+        sweep = (endAngle - startAngle) % (2 * math.pi)
+    else:
+        sweep = -((startAngle - endAngle) % (2 * math.pi))
 
-    bx = 3 * b0x + -6 * b1x + 3 * b2x
-    by = 3 * b0y + -6 * b1y + 3 * b2y
+    # O osu! usa o length do slider para definir o tamanho do arco
+    if length:
+        sweep = math.copysign(length / radius, sweep)
 
-    cx = -3 * b0x + 3 * b1x
-    cy = -3 * b0y + 3 * b1y
+    n = _samples_for(radius * abs(sweep))
+    return [Position(cx + math.cos(startAngle + sweep * i / n) * radius,
+                     cy + math.sin(startAngle + sweep * i / n) * radius)
+            for i in range(n + 1)]
 
-    dx = b0x
-    dy = b0y
 
-    # Set up the number of steps and step size
+# ------------------------------------------------------------------ Reta
+def linear_curve(vertices: list[Position], length: float | None = None) -> list[Position]:
+    return list(vertices)
 
-    numSteps = numPoints - 1  # arbitrary choice
-    h = 1.0 / numSteps  # compute our step size
 
-    # Compute forward differences from Bezier points and "h"
-
-    pointX = dx
-    pointY = dy
-
-    firstFDX = ax * (h * h * h) + bx * (h * h) + cx * h
-    firstFDY = ay * (h * h * h) + by * (h * h) + cy * h
-
-    secondFDX = 6 * ax * (h * h * h) + 2 * bx * (h * h)
-    secondFDY = 6 * ay * (h * h * h) + 2 * by * (h * h)
-
-    thirdFDX = 6 * ax * (h * h * h)
-    thirdFDY = 6 * ay * (h * h * h)
-
-    # Compute points at each step
-
-    result.append(Position(pointX, pointY))
-
-    for _ in range(numSteps):
-        pointX += firstFDX
-        pointY += firstFDY
-
-        firstFDX += secondFDX
-        firstFDY += secondFDY
-
-        secondFDX += thirdFDX
-        secondFDY += thirdFDY
-
-        result.append(Position(pointX, pointY))
-    return result
-
-def circle_curve(vertices: list[Position]) -> list[Position]:
-    numPoints = 100
-    if len(vertices) != 3:
-        raise ValueError("Invalid number of vertices")
-    result = []
-
-    b0x = vertices[0].x
-    b0y = vertices[0].y
-    b1x = vertices[1].x
-    b1y = vertices[1].y
-    b2x = vertices[2].x
-    b2y = vertices[2].y
-
-    centerX = (b0x + b1x + b2x) / 3
-    centerY = (b0y + b1y + b2y) / 3
-
-    radius = math.sqrt((b0x - b2x) ** 2 + (b0y - b2y) ** 2) / 2
-
-    initialAngle = math.atan2(b1y - b0y, b1x - b0x)
-#    result.append(
-#        (
-#            Position((centerX + math.cos(initialAngle) * radius),
-#            (centerY + math.sin(initialAngle) * radius)),
-#        )
-#    )
-
-    for i in range(numPoints // 2):
-        angle = initialAngle + (i * 2 * math.pi / numPoints)
-        x = centerX + math.cos(angle) * radius
-        y = centerY + math.sin(angle) * radius
-        result.append(Position(x, y))
-    return result
-
-def linear_curve(vertices: list[Position]) -> list[Position]:
+# --------------------------------------------------------------- Catmull
+def catmull_curve(vertices: list[Position], length: float | None = None) -> list[Position]:
+    """Catmull-Rom uniforme (tipo 'C', só aparece em mapas bem antigos)."""
     if len(vertices) < 2:
-        return vertices
-    numPoints = 50
-    result = []
-    for i in range(len(vertices) - 1):
-        result.append((vertices[i].x, vertices[i].y))
-        for j in range(1, numPoints):
-            result.append(
-                (
-                    vertices[i].x + (vertices[i + 1].x - vertices[i].x) * j / numPoints,
-                    vertices[i].y + (vertices[i + 1].y - vertices[i].y) * j / numPoints,
-                )
-            )
-    result.append(vertices[-1])
-    return result
-
-def centripetal_curve(vertices: list[Position]) -> list[Position]:
-    #Feito com IA, não sei se funciona direito
-    numPoints = 50
-    result = []
-    
-    points = [vertices[0]] + vertices + [vertices[-1]]
-    numSegments = len(points) - 3
-
-    for i in range(1, numSegments + 1):
-        
-        p0 = points[i - 1]
-        p1 = points[i]
-        p2 = points[i + 1]
-        p3 = points[i + 2]
-        
-        t0 = 0.0
-        dx = p1.x - p0.x
-        dy = p1.y - p0.y
-        t1 = pow(math.sqrt(dx * dx + dy * dy), 0.5 / 2.0)
-        dx = p2.x - p1.x
-        dy = p2.y - p1.y
-        t2 = t1 + pow(math.sqrt(dx * dx + dy * dy), 0.5 / 2.0)
-        dx = p3.x - p2.x
-        dy = p3.y - p2.y
-        t3 = t2 + pow(math.sqrt(dx * dx + dy * dy), 0.5 / 2.0)
-        
-        numStepsPerSegment = numPoints // (len(vertices) - 1)
-        
-        if i == 1:
-            result.append(p1)
-
-        for j in range(1, numStepsPerSegment + 1):
-
-            t = t1 + (t2 - t1) * (j / numStepsPerSegment)
-            
-            a1 = (t1 - t) / (t1 - t0) * p0.x + (t - t0) / (t1 - t0) * p1.x
-            a2 = (t2 - t) / (t2 - t1) * p1.x + (t - t1) / (t2 - t1) * p2.x
-            a3 = (t3 - t) / (t3 - t2) * p2.x + (t - t2) / (t3 - t2) * p3.x
-
-            b1 = (t2 - t) / (t2 - t0) * a1 + (t - t0) / (t2 - t0) * a2
-            b2 = (t3 - t) / (t3 - t1) * a2 + (t - t1) / (t3 - t1) * a3
-
-            x = (t2 - t) / (t2 - t1) * b1 + (t - t1) / (t2 - t1) * b2
-
-            a1 = (t1 - t) / (t1 - t0) * p0.y + (t - t0) / (t1 - t0) * p1.y
-            a2 = (t2 - t) / (t2 - t1) * p1.y + (t - t1) / (t2 - t1) * p2.y
-            a3 = (t3 - t) / (t3 - t2) * p2.y + (t - t2) / (t3 - t2) * p3.y
-
-            b1 = (t2 - t) / (t2 - t0) * a1 + (t - t0) / (t2 - t0) * a2
-            b2 = (t3 - t) / (t3 - t1) * a2 + (t - t1) / (t3 - t1) * a3
-
-            y = (t2 - t) / (t2 - t1) * b1 + (t - t1) / (t2 - t1) * b2
-
+        return list(vertices)
+    result: list[Position] = []
+    last = len(vertices) - 1
+    for i in range(last):
+        v2, v3 = vertices[i], vertices[i + 1]
+        v1 = vertices[i - 1] if i > 0 else v2
+        v4 = vertices[i + 2] if i + 2 <= last else Position(2 * v3.x - v2.x, 2 * v3.y - v2.y)
+        n = _samples_for(_dist(v2, v3), minimum=6)
+        for j in range(0 if i == 0 else 1, n + 1):
+            t = j / n
+            t2, t3 = t * t, t * t * t
+            x = 0.5 * (2 * v2.x + (-v1.x + v3.x) * t
+                       + (2 * v1.x - 5 * v2.x + 4 * v3.x - v4.x) * t2
+                       + (-v1.x + 3 * v2.x - 3 * v3.x + v4.x) * t3)
+            y = 0.5 * (2 * v2.y + (-v1.y + v3.y) * t
+                       + (2 * v1.y - 5 * v2.y + 4 * v3.y - v4.y) * t2
+                       + (-v1.y + 3 * v2.y - 3 * v3.y + v4.y) * t3)
             result.append(Position(x, y))
-
     return result
+
+
+# ------------------------------------------------- Ajuste ao length do .osu
+def fit_to_length(path: list[Position], length: float) -> list[Position]:
+    """Corta o caminho em `length` pixels; se for mais curto, prolonga
+    na direção do último segmento (comportamento do osu!)."""
+    if length <= 0 or len(path) < 2:
+        return path
+
+    result = [path[0]]
+    remaining = length
+    for a, b in zip(path, path[1:]):
+        seg = _dist(a, b)
+        if seg == 0:
+            continue
+        if seg >= remaining:
+            t = remaining / seg
+            result.append(Position(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t))
+            return result
+        result.append(b)
+        remaining -= seg
+
+    if remaining > 1e-6 and len(result) >= 2:
+        a, b = result[-2], result[-1]
+        seg = _dist(a, b)
+        if seg > 0:
+            result.append(Position(b.x + (b.x - a.x) / seg * remaining,
+                                   b.y + (b.y - a.y) / seg * remaining))
+    return result
+
+
+def path_length(path: list[Position]) -> float:
+    return sum(_dist(a, b) for a, b in zip(path, path[1:]))
+
+def cumulative_lengths(path: list[Position]) -> list[float]:
+    out = [0.0]
+    for a, b in zip(path, path[1:]):
+        out.append(out[-1] + _dist(a, b))
+    return out
+
+def point_at_distance(path: list[Position], cumulative: list[float],
+                      distance: float) -> Position:
+    """Ponto do caminho a `distance` pixels do início (busca binária)."""
+    if distance <= 0:
+        return path[0]
+    if distance >= cumulative[-1]:
+        return path[-1]
+    lo, hi = 0, len(cumulative) - 1
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if cumulative[mid] <= distance:
+            lo = mid
+        else:
+            hi = mid
+    seg = cumulative[hi] - cumulative[lo]
+    t = (distance - cumulative[lo]) / seg if seg else 0.0
+    a, b = path[lo], path[hi]
+    return Position(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
