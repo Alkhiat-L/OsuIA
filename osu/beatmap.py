@@ -92,19 +92,19 @@ class Beatmap:
 
     def timing_at(self, time: float) -> tuple[float, float]:
         beatLength = None
-        sv = 1.0
+        slider_velocity = 1.0
 
         for timingPoint in self.timingPoints:
             if timingPoint.time > time and beatLength is not None:
                 break
             if timingPoint.uninherited:
                 beatLength = timingPoint.beatLength
-                sv = 1.0
+                slider_velocity = 1.0
             else:
-                sv = 100.0 / min(max(-timingPoint.beatLength, 10.0), 1000.0)
+                slider_velocity = 100.0 / min(max(-timingPoint.beatLength, 10.0), 1000.0)
         if beatLength is None:
             raise ValueError(f"Beatmap sem TimingPoint")
-        return beatLength, sv
+        return beatLength, slider_velocity
 
     def _compute_slider_durations(self):
         for note in self.notes:
