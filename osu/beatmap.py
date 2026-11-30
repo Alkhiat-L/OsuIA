@@ -3,7 +3,8 @@ from pathlib import Path
 from osu.objects.Notes import Note, NoteType
 
 BASE_DIR = Path(__file__).resolve().parent
-beatmapFile = BASE_DIR / 'maps' / 'Raphlesia & BilliumMoto - My Love (Mao) [Easy].osu'
+MAPS_DIR = BASE_DIR / 'maps'
+beatmapFile = MAPS_DIR / 'Raphlesia & BilliumMoto - My Love (Mao) [Easy].osu'
 
 class Modifier(Enum):
     EASY = 1
@@ -31,10 +32,10 @@ class TimingPoint:
     @classmethod
     def load_from_line(cls, line: str):
         parts = line.strip().split(',')
-        time = int(parts[0])
+        time = float(parts[0])
         beatLength = float(parts[1])
-        meter = int(parts[2])
-        uninherited = parts[6] == '1'
+        meter = int(parts[2]) if len(parts) > 2 else 4
+        uninherited = parts[6] == '1' if len(parts) > 6 else beatLength > 0
         return cls(time, beatLength, meter, uninherited)
 
 def read_sections(file_path: str) -> dict[str, list[str]]:
@@ -87,6 +88,7 @@ class Beatmap:
         self.timingPoints = [TimingPoint.load_from_line(line) for line in sections.get('TimingPoints', [])]
 
         self.notes = [Note.load_from_line(line) for line in sections.get('HitObjects', [])]
+        self.notes.sort(key=lambda note: note.startTime)
         self.modifiers = []
         self._compute_slider_durations()
 

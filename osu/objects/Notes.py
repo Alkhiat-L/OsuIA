@@ -124,6 +124,9 @@ class SliderNote(Note):
             xPoint, yPoint = item.split(':')
             curvePoints.append(Position(int(xPoint), int(yPoint)))
 
+        if sliderType == SliderType.CIRCLE and len(curvePoints) != 3:
+            sliderType = SliderType.BEZIER
+
         repeats = int(parts[6])
         length = float(parts[7])        
         return cls(position, startTime, curvePoints, sliderType, repeats, length)
